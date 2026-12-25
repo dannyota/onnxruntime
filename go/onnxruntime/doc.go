@@ -3,7 +3,7 @@
 // Call SetSharedLibraryPath and Init before using any other function.
 // Call Shutdown when done to release resources.
 //
-// The binding vendors API 32. For runtime version 1.N.x, Init first requests
+// The binding vendors API 33. For runtime version 1.N.x, Init first requests
 // API N capped at the binding's maximum. If the version cannot be parsed,
 // Init starts at the maximum. Rejected requests fall back down to API 17.
 // The loader floor is an intended contract, not proof of full runtime support.
@@ -14,8 +14,8 @@
 // Deterministic compute requires API 17; I/O binding synchronization requires API 10.
 // Weightless source model buffers require API 29. The binding copies source bytes
 // into native storage and retains them through clones and sessions until Close.
-// Buffer sessions require successful explicit V2 selection. Automatic policy
-// selection with a buffer is rejected on all accepted runtimes because native
+// Buffer sessions require successful explicit V2 selection or, from API 32, a
+// selection policy. Below API 32 a policy with a buffer is rejected because native
 // policy selection omits the buffer. Fresh options reset selection state.
 // Public clones and private constructor snapshots restore the native buffer.
 // EPContext data readers require API 31. Each payload copy is bounded by maxBytes;
@@ -26,7 +26,7 @@
 // mutate the registry or wait for the current construction to finish. Logical
 // names are UTF-8 identifiers; the binding supplies no filesystem fallback.
 // Linux CPU race tests cover ORT 1.27.0/API 27, 1.28.3/API 28,
-// 1.29.1/API 29, 1.30.0/API 30, and 1.31.0/API 31.
+// 1.29.1/API 29, 1.30.0/API 30, 1.31.0/API 31, and 1.32.0/API 32.
 // Opt-in plugin tests require a selected-provider compute event in the native
 // profile. WebGPU 0.4.0 with ORT 1.31.0 covers standard Mul only. The test
 // proves execution on the plugin EP, not which adapter the plugin selected.

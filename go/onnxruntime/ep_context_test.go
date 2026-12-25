@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
@@ -96,6 +97,24 @@ func constructBufferSession(opts *SessionOptions, fromBytes bool) (*Session, err
 	return NewSession(testdataPath("add_f32.onnx"), opts)
 }
 
+func assertPolicyBuffer(t *testing.T, opts *SessionOptions) {
+	t.Helper()
+	if !opts.policyAttempted || !opts.protected || opts.resources.source == nil {
+		t.Fatal("policy and buffer were not both recorded")
+	}
+	for _, fromBytes := range []bool{false, true} {
+		session, err := constructBufferSession(opts, fromBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if session.resources.source != opts.resources.source {
+			t.Fatal("session did not retain the buffer")
+		}
+		assertBufferSessionAdd(t, session)
+		session.Close()
+	}
+}
+
 func TestWeightlessSourceModelBufferPolicy(t *testing.T) {
 	if APIVersion() < 29 {
 		opts, err := NewSessionOptions()
@@ -130,6 +149,20 @@ func TestWeightlessSourceModelBufferPolicy(t *testing.T) {
 				err = opts.SetWeightlessSourceModelBuffer([]byte{5})
 			} else {
 				err = opts.SetEPSelectionPolicy(policy)
+			}
+			if APIVersion() >= policyBufferAPI {
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertPolicyBuffer(t, opts)
+				clone, err := opts.Clone()
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertPolicyBuffer(t, clone)
+				clone.Close()
+				opts.Close()
+				continue
 			}
 			requireOrtCode(t, err, ErrorCodeNotImplemented)
 			if !strings.Contains(err.Error(), "explicit V2") {
@@ -174,6 +207,10 @@ func TestWeightlessSourceModelBufferPolicy(t *testing.T) {
 			session.Close()
 			t.Fatal("missing V2 accepted")
 		}
+		if APIVersion() >= policyBufferAPI {
+			opts.Close()
+			continue
+		}
 		if err := opts.AppendExecutionProviderV2([]*EPDevice{cpuEPDevice(t)}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -201,6 +238,58 @@ func TestWeightlessSourceModelBufferPolicy(t *testing.T) {
 		}
 		clone.Close()
 		opts.Close()
+	}
+}
+
+func TestWeightlessSourceModelBufferIgnoredPolicy(t *testing.T) {
+	if APIVersion() < policyBufferAPI {
+		t.Skip("policy and buffer guard covered by TestWeightlessSourceModelBufferPolicy")
+	}
+	appendLegacy := func(o *SessionOptions) error {
+		if runtime.GOOS == "darwin" {
+			return o.AppendExecutionProvider("CoreML", nil)
+		}
+		// Linux and Windows CPU packages have no legacy provider to append.
+		o.legacyProvider = true
+		return nil
+	}
+	setPolicy := func(o *SessionOptions) error { return o.SetEPSelectionPolicy(ExecutionProviderDevicePolicyPreferCPU) }
+	for _, policyFirst := range []bool{false, true} {
+		opts, err := NewSessionOptions()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer opts.Close()
+		steps := []func(*SessionOptions) error{appendLegacy, setPolicy}
+		if policyFirst {
+			steps[0], steps[1] = steps[1], steps[0]
+		}
+		for _, step := range steps {
+			if err := step(opts); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := opts.SetWeightlessSourceModelBuffer([]byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		clone, err := opts.Clone()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clone.Close()
+		for _, candidate := range []*SessionOptions{opts, clone} {
+			session, err := constructBufferSession(candidate, false)
+			if session != nil {
+				session.Close()
+			}
+			requireOrtCode(t, err, ErrorCodeInvalidArgument)
+		}
+		if err := opts.AppendExecutionProviderV2([]*EPDevice{cpuEPDevice(t)}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := opts.validateSessionResourcesLocked(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

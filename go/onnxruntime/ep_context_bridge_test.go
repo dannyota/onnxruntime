@@ -219,66 +219,88 @@ func TestWeightlessSourceModelBufferProvider(t *testing.T) {
 	if observer.Device().Type() != HardwareDeviceTypeCPU {
 		t.Fatal("observer did not advertise CPU")
 	}
-	for _, cloneFirst := range []bool{false, true} {
-		opts, err := NewSessionOptions()
+	selections := []struct {
+		name  string
+		apply func(*SessionOptions) error
+	}{{"V2", func(o *SessionOptions) error { return o.AppendExecutionProviderV2([]*EPDevice{observer}, nil) }}}
+	if APIVersion() >= policyBufferAPI {
+		selections = append(selections, struct {
+			name  string
+			apply func(*SessionOptions) error
+		}{"policy", func(o *SessionOptions) error { return o.SetEPSelectionPolicy(ExecutionProviderDevicePolicyPreferCPU) }})
+	}
+	for _, selection := range selections {
+		for _, cloneFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/clone=%t", selection.name, cloneFirst), func(t *testing.T) {
+				observeSourceBuffer(t, selection.apply, cloneFirst)
+			})
+		}
+	}
+}
+
+func observeSourceBuffer(t *testing.T, selectProvider func(*SessionOptions) error, cloneFirst bool) {
+	t.Helper()
+	opts, err := NewSessionOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opts.Close()
+	if err := selectProvider(opts); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte{1, 2, 3, 4}
+	if err := opts.SetWeightlessSourceModelBuffer(original); err != nil {
+		t.Fatal(err)
+	}
+	original[0] = 99
+	if cloneFirst {
+		clone, err := opts.Clone()
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer opts.Close()
-		if err := opts.AppendExecutionProviderV2([]*EPDevice{observer}, nil); err != nil {
+		defer clone.Close()
+		if err := opts.SetWeightlessSourceModelBuffer([]byte{5, 6}); err != nil {
 			t.Fatal(err)
-		}
-		original := []byte{1, 2, 3, 4}
-		if err := opts.SetWeightlessSourceModelBuffer(original); err != nil {
-			t.Fatal(err)
-		}
-		original[0] = 99
-		if cloneFirst {
-			clone, err := opts.Clone()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer clone.Close()
-			if err := opts.SetWeightlessSourceModelBuffer([]byte{5, 6}); err != nil {
-				t.Fatal(err)
-			}
-			opts.Close()
-			opts = clone
-		}
-		for _, fromBytes := range []bool{false, true} {
-			p, c, s := epCounts()
-			session, err := constructBufferSession(opts, fromBytes)
-			requireOrtCode(t, err, ErrorCodeFail)
-			var native *OrtError
-			if !errors.As(err, &native) || !strings.HasSuffix(strings.TrimSpace(native.Msg), " : FAIL : GoBufferObserver length=4 bytes=01020304") {
-				t.Fatalf("wrong provider observation: %q", native.Msg)
-			}
-			if session != nil {
-				session.Close()
-				t.Fatal("observer unexpectedly created session")
-			}
-			if pp, cc, ss := epCounts(); pp != p || cc != c || ss != s {
-				t.Fatal("observer failure leaked counts")
-			}
-			if resourceRefCount(&opts.resources.source.ref) != 1 {
-				t.Fatal("observer failure leaked buffer")
-			}
-		}
-		// A conflicting constructor must stop before the observer's CreateEp sentinel.
-		opts.policyAttempted = true
-		for _, fromBytes := range []bool{false, true} {
-			session, err := constructBufferSession(opts, fromBytes)
-			requireOrtCode(t, err, ErrorCodeNotImplemented)
-			if strings.Contains(err.Error(), "GoBufferObserver length") {
-				t.Fatal("guard entered provider")
-			}
-			if session != nil {
-				session.Close()
-				t.Fatal("guard published session")
-			}
 		}
 		opts.Close()
+		opts = clone
 	}
+	for _, fromBytes := range []bool{false, true} {
+		p, c, s := epCounts()
+		session, err := constructBufferSession(opts, fromBytes)
+		requireOrtCode(t, err, ErrorCodeFail)
+		var native *OrtError
+		if !errors.As(err, &native) || !strings.HasSuffix(strings.TrimSpace(native.Msg), "GoBufferObserver length=4 bytes=01020304") {
+			t.Fatalf("wrong provider observation: %q", native.Msg)
+		}
+		if session != nil {
+			session.Close()
+			t.Fatal("observer unexpectedly created session")
+		}
+		if pp, cc, ss := epCounts(); pp != p || cc != c || ss != s {
+			t.Fatal("observer failure leaked counts")
+		}
+		if resourceRefCount(&opts.resources.source.ref) != 1 {
+			t.Fatal("observer failure leaked buffer")
+		}
+	}
+	if APIVersion() >= policyBufferAPI {
+		return
+	}
+	// A conflicting constructor must stop before the observer's CreateEp sentinel.
+	opts.policyAttempted = true
+	for _, fromBytes := range []bool{false, true} {
+		session, err := constructBufferSession(opts, fromBytes)
+		requireOrtCode(t, err, ErrorCodeNotImplemented)
+		if strings.Contains(err.Error(), "GoBufferObserver length") {
+			t.Fatal("guard entered provider")
+		}
+		if session != nil {
+			session.Close()
+			t.Fatal("guard published session")
+		}
+	}
+	opts.Close()
 }
 
 type panickingReaderError struct{}

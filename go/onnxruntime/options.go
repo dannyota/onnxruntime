@@ -24,6 +24,7 @@ type SessionOptions struct {
 	protected       bool
 	policyAttempted bool
 	successfulV2    bool
+	legacyProvider  bool
 	resources       sessionResources
 }
 
@@ -117,14 +118,19 @@ func (o *SessionOptions) AppendExecutionProvider(name string, options map[string
 		return err
 	}
 	defer o.unlock()
+	var err error
 	switch name {
 	case "CUDA", "CUDAExecutionProvider":
-		return o.appendCUDA(options)
+		err = o.appendCUDA(options)
 	case "TensorRT", "TensorrtExecutionProvider":
-		return o.appendTensorRT(options)
+		err = o.appendTensorRT(options)
 	default:
-		return o.appendGenericProvider(name, options)
+		err = o.appendGenericProvider(name, options)
 	}
+	if err == nil {
+		o.legacyProvider = true
+	}
+	return err
 }
 
 // Clone creates a copy of the session options. The copy shares legacy provider
@@ -160,7 +166,7 @@ func (o *SessionOptions) cloneLockedWithRestore(restore func(*SessionOptions) er
 		}
 		return nil, wrapErr("clone session options", err)
 	}
-	clone := &SessionOptions{handle: out, policyAttempted: o.policyAttempted, successfulV2: o.successfulV2, resources: o.resources}
+	clone := &SessionOptions{handle: out, policyAttempted: o.policyAttempted, successfulV2: o.successfulV2, legacyProvider: o.legacyProvider, resources: o.resources}
 	if o.resources.source != nil {
 		if err := restore(clone); err != nil {
 			release(clone)

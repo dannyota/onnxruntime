@@ -70,20 +70,31 @@ func (r *sessionResources) release() {
 	*r = sessionResources{}
 }
 
-func policyBufferError() error {
+// policyBufferAPI is the first API version whose automatic EP selection passes
+// the source buffer to the selected provider.
+const policyBufferAPI = 32
+
+func policyBufferError(version int) error {
 	return wrapErr("weightless source model buffer", &OrtError{Code: ErrorCodeNotImplemented,
-		Msg: "automatic EP selection with a source buffer is unsupported; use explicit V2 selection on fresh options"})
+		Msg: fmt.Sprintf("automatic EP selection with a source buffer requires API %d; negotiated API %d; use explicit V2 selection on fresh options", policyBufferAPI, version)})
 }
 
+// validateSessionResourcesLocked requires the options mutex and package mu.
 func (o *SessionOptions) validateSessionResourcesLocked() error {
 	if o.resources.source == nil {
 		return nil
 	}
 	if o.policyAttempted {
-		return policyBufferError()
+		if apiVersion < policyBufferAPI {
+			return policyBufferError(apiVersion)
+		}
+		// Native selection ignores the policy when any provider is appended.
+		if !o.legacyProvider || o.successfulV2 {
+			return nil
+		}
 	}
 	if !o.successfulV2 {
-		return wrapErr("create session", &OrtError{Code: ErrorCodeInvalidArgument, Msg: "source buffer requires successful explicit V2 selection"})
+		return wrapErr("create session", &OrtError{Code: ErrorCodeInvalidArgument, Msg: "source buffer requires a selected execution provider"})
 	}
 	return nil
 }
@@ -92,15 +103,18 @@ func (o *SessionOptions) validateSessionResourcesLocked() error {
 // model into native storage. Requires API 29. Clones and sessions retain their
 // captured buffer until Close; changing or closing these options does not change
 // that snapshot.
-// Sessions with a buffer require successful AppendExecutionProviderV2 selection.
-// Automatic EP selection policies cannot be combined with a source buffer.
+// Sessions with a buffer require successful AppendExecutionProviderV2 selection
+// or, from API 32, an automatic EP selection policy without providers appended by
+// AppendExecutionProvider, which disable the policy. Older runtimes drop the
+// buffer during automatic selection, so the combination returns an error there.
 // Empty buffers are invalid; the native API does not provide a clear operation.
 func (o *SessionOptions) SetWeightlessSourceModelBuffer(model []byte) error {
 	mu.Lock()
+	version := apiVersion
 	err := checkInit()
-	if err == nil && apiVersion < 29 {
+	if err == nil && version < 29 {
 		err = wrapErr("set weightless source model buffer", &OrtError{Code: ErrorCodeNotImplemented,
-			Msg: fmt.Sprintf("SessionOptionsSetWeightlessSourceModelBuffer requires API 29; negotiated API %d (function unavailable)", apiVersion)})
+			Msg: fmt.Sprintf("SessionOptionsSetWeightlessSourceModelBuffer requires API 29; negotiated API %d (function unavailable)", version)})
 	}
 	mu.Unlock()
 	if err != nil {
@@ -110,8 +124,8 @@ func (o *SessionOptions) SetWeightlessSourceModelBuffer(model []byte) error {
 		return err
 	}
 	defer o.unlock()
-	if o.policyAttempted {
-		return policyBufferError()
+	if o.policyAttempted && version < policyBufferAPI {
+		return policyBufferError(version)
 	}
 	if len(model) == 0 || uint64(C.size_t(len(model))) != uint64(len(model)) {
 		return wrapErr("set weightless source model buffer", &OrtError{Code: ErrorCodeInvalidArgument, Msg: "source buffer must have a nonzero addressable size"})

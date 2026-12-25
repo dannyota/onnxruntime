@@ -418,12 +418,12 @@ func TestAPIVersionPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := APIVersion()
-	if api < 17 || api > 32 {
-		t.Fatalf("API %d outside loader range [17,32]", api)
+	if api < 17 || api > apiVersionMax {
+		t.Fatalf("API %d outside loader range [17,%d]", api, apiVersionMax)
 	}
 	if value, set := os.LookupEnv("ORT_TEST_EXPECT_API"); set {
 		expected, err := strconv.Atoi(value)
-		if err != nil || expected < 17 || expected > 32 {
+		if err != nil || expected < 17 || expected > apiVersionMax {
 			t.Fatalf("invalid ORT_TEST_EXPECT_API %q", value)
 		}
 		if api != expected {
