@@ -819,6 +819,16 @@ Status SimplifiedLayerNormFusion::ApplyImpl(Graph& graph, bool& modified, int gr
       continue;
     }
 
+    // A single-element constant with more dimensions than X raises the output rank; the fused node would not.
+    const auto* x_input_shape = pow_node.InputDefs()[0]->Shape();
+    const int max_constant_rank = x_input_shape != nullptr ? std::max(x_input_shape->dim_size(), 1) : 1;
+    const auto* exponent_shape = pow_node.InputDefs()[1]->Shape();
+    const auto* epsilon_shape = epsilon_input->Shape();
+    if (exponent_shape == nullptr || exponent_shape->dim_size() > max_constant_rank ||
+        epsilon_shape == nullptr || epsilon_shape->dim_size() > max_constant_rank) {
+      continue;
+    }
+
 #ifdef ENABLE_TRAINING_CORE
 #else
     // scale as 1D

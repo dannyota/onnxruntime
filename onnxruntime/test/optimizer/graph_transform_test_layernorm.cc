@@ -719,6 +719,52 @@ TEST_F(GraphTransformationTests, SimplifiedLayerNormFusionWebGpuRejectsNarrowing
   TestWebGpuSimplifiedLayerNorm<float, float, MLFloat16>(*logger_, true, 4, false);
 }
 
+TEST_F(GraphTransformationTests, SimplifiedLayerNormFusionPreservesRank) {
+  const std::vector<int64_t> same_rank{1, 1};
+  const std::vector<int64_t> higher_rank{1, 1, 1};
+  for (const auto* ep : {kCpuExecutionProvider, kWebGpuExecutionProvider}) {
+    for (bool raise_exponent : {false, true}) {
+      for (bool raise_epsilon : {false, true}) {
+        SCOPED_TRACE(::onnxruntime::MakeString("ep=", ep, ", raise_exponent=", raise_exponent,
+                                               ", raise_epsilon=", raise_epsilon));
+        auto build = [&](ModelTestBuilder& builder) {
+          auto* input = builder.MakeInput<float>({2, 4}, std::vector<float>(8, 1.0f));
+          auto* scale = builder.MakeInitializer<float>({4}, std::vector<float>(4, 1.0f));
+          auto* exponent = builder.MakeInitializer<float>(raise_exponent ? higher_rank : same_rank, {2.0f});
+          auto* epsilon = builder.MakeInitializer<float>(raise_epsilon ? higher_rank : same_rank, {0.125f});
+          auto* squared = builder.MakeIntermediate();
+          auto* mean = builder.MakeIntermediate();
+          auto* variance = builder.MakeIntermediate();
+          auto* stddev = builder.MakeIntermediate();
+          auto* normalized = builder.MakeIntermediate();
+          builder.AddNode("Pow", {input, exponent}, {squared});
+          builder.AddNode("ReduceMean", {squared}, {mean}).AddAttribute("axes", std::vector<int64_t>{-1});
+          builder.AddNode("Add", {mean, epsilon}, {variance});
+          builder.AddNode("Sqrt", {variance}, {stddev});
+          builder.AddNode("Div", {input, stddev}, {normalized});
+          builder.AddNode("Mul", {normalized, scale}, {builder.MakeOutput()});
+        };
+        auto before = [&](Graph& graph) {
+          for (auto& node : graph.Nodes()) node.SetExecutionProviderType(ep);
+          return Status::OK();
+        };
+        auto after = [&](Graph& graph) {
+          bool expect_fusion = !raise_exponent && !raise_epsilon;
+#ifdef ENABLE_TRAINING_CORE
+          if (std::string_view(ep) == kWebGpuExecutionProvider) expect_fusion = false;
+#endif
+          const auto counts = CountOpsInGraph(graph);
+          TEST_RETURN_IF_NOT(OpCount(counts, "SimplifiedLayerNormalization") == (expect_fusion ? 1 : 0));
+          TEST_RETURN_IF_NOT(graph.NumberOfNodes() == (expect_fusion ? 1 : 6));
+          return Status::OK();
+        };
+        ASSERT_STATUS_OK(TestGraphTransformer(build, 17, *logger_, std::make_unique<SimplifiedLayerNormFusion>(),
+                                              TransformerLevel::Level2, 1, before, after));
+      }
+    }
+  }
+}
+
 TEST_F(GraphTransformationTests, SimplifiedLayerNormFusionRequiresKeepdims) {
   for (const auto* ep : {kCpuExecutionProvider, kWebGpuExecutionProvider}) {
     for (int64_t keepdims : {0, 1}) {
