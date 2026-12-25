@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <concepts>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -3084,6 +3086,41 @@ TEST(CApiTest, create_tensor_with_data_float16) {
   }
 }
 
+// clang rejects this if Float16_t == Float16_t is ambiguous in C++20, even where the warning for it is disabled.
+static_assert(std::equality_comparable<Ort::Float16_t>);
+
+TEST(CApiTest, Float16ComparisonOperators) {
+  const Ort::Float16_t one(1.f);
+  const Ort::Float16_t two(2.f);
+  const Ort::Float16_t positive_zero(0.f);
+  const Ort::Float16_t negative_zero(-0.f);
+  const Ort::Float16_t nan(std::numeric_limits<float>::quiet_NaN());
+
+  EXPECT_TRUE(one == Ort::Float16_t(1.f));
+  EXPECT_FALSE(one != Ort::Float16_t(1.f));
+  EXPECT_TRUE(one != two);
+  EXPECT_TRUE(one < two);
+  EXPECT_FALSE(two < one);
+
+  // Zeros of either sign are not ordered relative to each other, and NaN is unequal to and unordered with
+  // everything.
+  EXPECT_FALSE(negative_zero < positive_zero);
+  EXPECT_FALSE(positive_zero < negative_zero);
+  EXPECT_FALSE(nan == nan);
+  EXPECT_TRUE(nan != nan);
+  EXPECT_FALSE(nan < one);
+  EXPECT_FALSE(one < nan);
+
+  // The inherited member operators stay available for explicit calls and comparisons through the base class.
+  const onnxruntime_float16::Float16Impl<Ort::Float16_t>& one_base = one;
+  EXPECT_TRUE(one.operator==(Ort::Float16_t(1.f)));
+  EXPECT_TRUE(one.operator!=(two));
+  EXPECT_TRUE(one.operator<(two));
+  EXPECT_TRUE(one_base == one);
+  EXPECT_TRUE(one_base != two);
+  EXPECT_TRUE(one_base < two);
+}
+
 TEST(CApiTest, create_tensor_with_data_bfloat16) {
   // Example with C++. However, what we are feeding underneath is really
   // a continuous buffer of uint16_t
@@ -4333,6 +4370,16 @@ TEST(CApiTest, TestCUDAProviderOptionsMinNumRunsBeforeCudaGraphCapture) {
             std::string::npos);
 
   EXPECT_THROW(cuda_options.Update({{"min_num_runs_before_cuda_graph_capture", "-1"}}), Ort::Exception);
+}
+
+TEST(CApiTest, TestCUDAProviderOptionsConvPlanCacheSize) {
+  Ort::CUDAProviderOptions cuda_options;
+  EXPECT_NE(cuda_options.GetCUDAProviderOptionsAsString().find("conv_plan_cache_size=8"), std::string::npos);
+  cuda_options.Update({{"conv_plan_cache_size", "64"}});
+  EXPECT_NE(cuda_options.GetCUDAProviderOptionsAsString().find("conv_plan_cache_size=64"), std::string::npos);
+  for (const char* invalid : {"0", "-1", "many", "2147483648"}) {
+    EXPECT_THROW(cuda_options.Update({{"conv_plan_cache_size", invalid}}), Ort::Exception);
+  }
 }
 
 #endif
