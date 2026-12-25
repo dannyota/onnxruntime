@@ -40,7 +40,7 @@
  *
  * This value is used by some API functions to behave as this version of the header expects.
  */
-#define ORT_API_VERSION 32
+#define ORT_API_VERSION 33
 
 #ifdef __cplusplus
 extern "C" {
@@ -332,7 +332,7 @@ ORT_RUNTIME_CLASS(GraphSerializationOptions);
 
 /** \brief Policy for initializers backed by external files during graph serialization.
  * In-memory initializers remain eligible for the location callback under every policy.
- * \since Version 1.32.
+ * \since Version 1.33.
  */
 typedef enum OrtGraphExternalInitializerPolicy {
   ORT_GRAPH_EXTERNAL_INITIALIZER_PRESERVE_REFERENCES = 0,     ///< Copy file references without reading their data.
@@ -3616,6 +3616,20 @@ struct OrtApi {
    * and value should be its related range. Recreates the options and only sets the supplied values.
    *
    * For example, key="trt_max_workspace_size" and value="2147483648"
+   *
+   * \note When `trt_timing_cache_enable` is enabled, sessions or processes sharing a timing cache directory
+   * (`trt_timing_cache_path`, or `trt_engine_cache_path` if unset) may share a cache file.
+   * If both paths are unset, the filename is relative to the process working directory.
+   * In one process, a process-wide mutex serializes static engine builds, including cache reads and writes.
+   * Dynamic rebuilds perform cache I/O outside that mutex, and separate processes do not share it.
+   * Concurrent access can cause incomplete reads or lost updates, and a failed cache load can fail the build.
+   * Use separate cache directories or externally serialize builds and rebuilds that share a directory.
+   * `trt_force_timing_cache` does not synchronize access. Separate directories avoid file contention but do
+   * not remove build serialization within a process.
+   *
+   * \warning The timing cache directory must be trusted and writable only by the application's user:
+   * ORT does not authenticate cache contents before passing them to TensorRT and creates or overwrites
+   * cache files in that directory.
    *
    * \param[in] tensorrt_options
    * \param[in] provider_options_keys Array of UTF-8 null-terminated string for provider options keys
@@ -7787,13 +7801,13 @@ struct OrtApi {
    * Defaults preserve external file references, use a zero initializer threshold, have no location callback,
    * and deliver streaming output in chunks of at most 64 KiB. On failure, `out` is unchanged.
    * \snippet{doc} snippets.dox OrtStatus Return Value
-   * \since Version 1.32.
+   * \since Version 1.33.
    */
   ORT_API2_STATUS(CreateGraphSerializationOptions, _Outptr_ OrtGraphSerializationOptions** out);
 
   /** \brief Release graph serialization options. Accepts NULL.
    * \param[in] input Options to release. Callback state remains caller-owned.
-   * \since Version 1.32.
+   * \since Version 1.33.
    */
   ORT_CLASS_RELEASE(GraphSerializationOptions);
 
@@ -7806,7 +7820,7 @@ struct OrtApi {
    * \param[in] policy External initializer policy. Invalid enum values return ORT_INVALID_ARGUMENT.
    * REPACKAGE_VIA_CALLBACK requires a location callback at serialization time.
    * \snippet{doc} snippets.dox OrtStatus Return Value
-   * \since Version 1.32.
+   * \since Version 1.33.
    */
   ORT_API2_STATUS(GraphSerializationOptions_SetExternalInitializerPolicy,
                   _Inout_ OrtGraphSerializationOptions* options, OrtGraphExternalInitializerPolicy policy);
@@ -7819,7 +7833,7 @@ struct OrtApi {
    * \param[in,out] options Options to update.
    * \param[in] min_bytes Minimum initializer size in bytes.
    * \snippet{doc} snippets.dox OrtStatus Return Value
-   * \since Version 1.32.
+   * \since Version 1.33.
    */
   ORT_API2_STATUS(GraphSerializationOptions_SetMinimumExternalInitializerSize,
                   _Inout_ OrtGraphSerializationOptions* options, size_t min_bytes);
@@ -7836,7 +7850,7 @@ struct OrtApi {
    * \param[in] get_initializer_location_func Callback, or NULL to clear the callback and state.
    * \param[in] state Caller-owned callback state.
    * \snippet{doc} snippets.dox OrtStatus Return Value
-   * \since Version 1.32.
+   * \since Version 1.33.
    */
   ORT_API2_STATUS(GraphSerializationOptions_SetInitializerLocationFunc,
                   _Inout_ OrtGraphSerializationOptions* options,
@@ -7848,7 +7862,7 @@ struct OrtApi {
    * \param[in,out] options Options to update.
    * \param[in] max_chunk_bytes Maximum bytes passed to each write callback.
    * \snippet{doc} snippets.dox OrtStatus Return Value
-   * \since Version 1.32.
+   * \since Version 1.33.
    */
   ORT_API2_STATUS(GraphSerializationOptions_SetMaximumWriteChunkSize,
                   _Inout_ OrtGraphSerializationOptions* options, size_t max_chunk_bytes);
@@ -7872,7 +7886,7 @@ struct OrtApi {
    * for the callback duration. It must return NULL on success or an owned OrtStatus on failure.
    * \param[in] write_state Caller-owned state, valid throughout this call.
    * \snippet{doc} snippets.dox OrtStatus Return Value
-   * \since Version 1.32.
+   * \since Version 1.33.
    */
   ORT_API2_STATUS(Graph_SerializeToOnnxModelWithWriteFunc,
                   _In_ const OrtGraph* graph, _In_opt_ const OrtGraphSerializationOptions* options,
@@ -7890,7 +7904,7 @@ struct OrtApi {
    * \param[out] model_bytes Receives the owned serialized buffer.
    * \param[out] model_bytes_len Receives the exact buffer size in bytes.
    * \snippet{doc} snippets.dox OrtStatus Return Value
-   * \since Version 1.32.
+   * \since Version 1.33.
    */
   ORT_API2_STATUS(Graph_SerializeToOnnxModel,
                   _In_ const OrtGraph* graph, _In_opt_ const OrtGraphSerializationOptions* options,
@@ -8467,6 +8481,46 @@ typedef enum OrtCompileApiFlags {
 } OrtCompileApiFlags;
 
 /**
+ * \brief Describes the weightless modes.
+ *
+ * - An application selects a single mode (OrtWeightlessSupport_NONE, OrtWeightlessSupport_EXTERNAL_ONLY or
+ *   OrtWeightlessSupport_ALL) with OrtCompileApi::ModelCompilationOptions_SetWeightlessMode() or the
+ *   "ep.enable_weightless_mode" session option (kOrtSessionOptionEpEnableWeightlessMode).
+ * - An EP reports the modes it supports, both in OrtEp::GetWeightlessSupport() and in the
+ *   "weightless_supported_modes" EP metadata entry (kOrtEpDevice_EpMetadataKey_WeightlessSupportedModes). Values that
+ *   cover several modes, such as OrtWeightlessSupport_ALL_OR_EXTERNAL_ONLY, describe EP capabilities only and can't
+ *   be requested by an application.
+ *
+ * \note Future versions may add values. Applications should expect values they don't recognize and ignore them.
+ *
+ * \since Version 1.29.
+ */
+typedef enum OrtWeightlessSupport {
+  /** Weightless mode is not supported (EP) or not enabled (application). */
+  OrtWeightlessSupport_NONE = 0,
+
+  /** Weightless mode for external initializers only.
+   *  Internal initializers are still copied by the EP during compilation. */
+  OrtWeightlessSupport_EXTERNAL_ONLY = 1,
+
+  /** Weightless mode for all initializers (internal and external).
+   *  When creating a session from an EPContext model compiled in this mode, the EP may need the source model at
+   *  runtime, depending on how it obtains the initializer data: an EP that loads the data itself needs it, while an EP
+   *  that lets ORT provide the initializers gets them from the compiled model. An EP that needs the source model looks
+   *  for it in this order:
+   *  - the buffer set with OrtApi::SessionOptionsSetWeightlessSourceModelBuffer(),
+   *  - the path in the "ep.context_source_model_path" session option (kOrtSessionOptionEpContextSourceModelPath),
+   *  - the "onnx_model_filename" attribute of the EPContext node, resolved against the directory of the compiled
+   *    model if relative. */
+  OrtWeightlessSupport_ALL = 2,
+
+  /** EP capability only: the EP supports both OrtWeightlessSupport_EXTERNAL_ONLY and OrtWeightlessSupport_ALL.
+   *  Applications can't request it.
+   *  \since Version 1.32. */
+  OrtWeightlessSupport_ALL_OR_EXTERNAL_ONLY = 3,
+} OrtWeightlessSupport;
+
+/**
  * \brief The OrtCompileApi struct provides functions to compile ONNX models.
  *
  * Execution providers that support compilation fuse a subgraph into an EPContext node that wraps a provider-specific
@@ -8773,6 +8827,9 @@ struct OrtCompileApi {
    *
    * \snippet{doc} snippets.dox OrtStatus Return Value
    *
+   * \deprecated Since version 1.32. Use ModelCompilationOptions_SetWeightlessMode instead, which selects a
+   *             specific OrtWeightlessSupport mode.
+   *
    * \since Version 1.29.
    */
   ORT_API2_STATUS(ModelCompilationOptions_SetWeightlessEnabled,
@@ -8853,6 +8910,37 @@ struct OrtCompileApi {
                   _In_ OrtModelCompilationOptions* model_compile_options,
                   size_t alignment,
                   size_t minimum_size);
+
+  /** \brief Select the weightless mode for model compilation.
+   *
+   * When a mode other than OrtWeightlessSupport_NONE is selected, the compiled EPContext model will not embed the
+   * constant initializer data covered by that mode in the EP's compiled binary. Instead, the initializer data must be
+   * provided when creating a session from the compiled model.
+   *
+   * Applications can inspect the "weightless_supported_modes" EP metadata entry
+   * (kOrtEpDevice_EpMetadataKey_WeightlessSupportedModes) of each OrtEpDevice to discover the modes supported by an EP
+   * and choose the one that best fits the use case. If that entry is not present, e.g., for EPs built for versions 1.29
+   * to 1.31, applications must inspect the "weightless_support" entry (kOrtEpDevice_EpMetadataKey_WeightlessSupport)
+   * instead.
+   *
+   * This is equivalent to setting the "ep.enable_weightless_mode" session option
+   * (kOrtSessionOptionEpEnableWeightlessMode) to the given value. Refer to that option for the checks ORT performs.
+   *
+   * ORT verifies that the target EP supports the selected mode during CompileModel() by calling
+   * OrtEp::GetWeightlessSupport(). If the EP does not support it, CompileModel() returns an error.
+   *
+   * \param[in] model_compile_options The OrtModelCompilationOptions instance.
+   * \param[in] weightless_mode A single OrtWeightlessSupport value. OrtWeightlessSupport_NONE disables weightless
+   *                            mode (default behavior). Combined values such as
+   *                            OrtWeightlessSupport_ALL_OR_EXTERNAL_ONLY are not allowed.
+   *
+   * \snippet{doc} snippets.dox OrtStatus Return Value
+   *
+   * \since Version 1.32.
+   */
+  ORT_API2_STATUS(ModelCompilationOptions_SetWeightlessMode,
+                  _In_ OrtModelCompilationOptions* model_compile_options,
+                  _In_ OrtWeightlessSupport weightless_mode);
 };
 
 /**
@@ -9133,7 +9221,25 @@ struct OrtInteropApi {
 struct OrtModelPackageApi {
   /** \brief Create model package options from session options.
    *
-   * Captures the execution provider configuration used to select a component variant.
+   * Records the EP configuration used to choose a variant for a model package component and create sessions.
+   * EP priority comes from the selection policy or the order in which EPs were added.
+   * When EPs are added explicitly, only EPs created by the provider factories in the session options are recorded.
+   * Adding the built-in CPU EP as "CPU" through OrtApi::SessionOptionsAppendExecutionProvider does not add a factory.
+   * To make the built-in CPU EP a candidate after other EPs, append it using
+   * OrtApi::SessionOptionsAppendExecutionProvider_V2 or OrtSessionOptionsAppendExecutionProvider_CPU.
+   * If the session options contain no provider factories and no selection policy is enabled, only the built-in CPU EP
+   * is recorded. Built-in selection policies include the built-in CPU EP as the last candidate unless CPU EP fallback
+   * is disabled.
+   * For explicitly added EPs, their provider factories are kept for session creation.
+   * ORT also stores pointers to the selected OrtEpDevice instances for EPs added with
+   * OrtApi::SessionOptionsAppendExecutionProvider_V2 or selected by a policy.
+   * ORT captures no OrtEpDevice pointers for EPs added with OrtApi::SessionOptionsAppendExecutionProvider
+   * or a provider-specific append function.
+   * The options and the component contexts created from them keep pointers to OrtEpDevice and OrtEpFactory instances.
+   * When a selection policy is used, the options and component contexts keep pointers to every OrtEpDevice instance
+   * available in the environment.
+   * EP libraries registered when the options are created must stay registered until the options and all those
+   * component contexts are released.
    *
    * \param[in] env The ORT environment.
    * \param[in] session_options Session options containing the execution provider configuration.
@@ -9301,6 +9407,22 @@ struct OrtModelPackageApi {
 
   /** \brief Select a component and resolve its best matching variant.
    *
+   * EPs are considered in priority order, as determined by the selection policy or the order in which they were added
+   * to the session options. For the first EP with matching variants, the variant with the highest compatibility score
+   * is selected.
+   * If an EP has no variants or all its variants are incompatible, selection continues to the next EP.
+   * If ORT cannot check a variant for an EP and no other variant matches that EP, selection returns an error instead
+   * of considering EPs with lower priority. The error identifies the EP.
+   * ORT cannot check a variant if it requires a device type but no hardware devices were captured for the EP, or if
+   * the EP's compatibility callback returns an error.
+   * Without captured devices, the built-in CPU EP can still match a CPU requirement, but no other device type.
+   * The compatibility callback receives the captured hardware devices matching the variant's declared device type,
+   * or all captured hardware devices if no type is declared.
+   * The compatibility string is not checked if it is empty, no OrtEpFactory was captured for the EP (for example,
+   * for an EP added by name), the factory's ORT API version does not include the callback, or the factory does not
+   * implement it.
+   * In these cases, the compatibility result is OrtCompiledModelCompatibility_EP_NOT_APPLICABLE.
+   *
    * The returned component context is independent of `context` and must be released with
    * ReleaseModelPackageComponentContext().
    *
@@ -9363,6 +9485,41 @@ struct OrtModelPackageApi {
    * session and provider options. When `session_options` is non-NULL, the caller's options are used and package
    * provider options are not applied; package path-valued session options are still added when the caller did not
    * provide them.
+   *
+   * If the effective options contain no EP factories, ONNX Runtime adds only the EP targeted by the selected variant.
+   * It uses the captured devices that match the variant's declared device type, or all captured devices if no type is
+   * declared. The EP is added as in OrtApi::SessionOptionsAppendExecutionProvider_V2. ORT does not run the selection
+   * policy during session creation.
+   * Device defaults are used only for EP options that have not already been set.
+   * Custom operator domains provided by the EP's OrtEpDevice instances are registered before loading the model.
+   * If no OrtEpDevice instances were captured for the EP, ORT uses the provider factory saved from the session options
+   * used to create the model package options. The built-in CPU EP does not require a saved factory.
+   * Some saved provider factories depend on the original session options used to create the model package options.
+   * For example, the XNNPACK factory reads the original session options when creating an EP. Do not release those
+   * session options until all sessions using the saved factories have been created.
+   * Custom operator domain registrations from the original session options are not copied on the default path.
+   * To use TensorRT plugin domains, for example, pass session options containing those domains.
+   * When session_options is NULL and the variant specifies at least one provider option,
+   * CreateSession requires a captured OrtEpDevice for the selected EP. The device must match
+   * the variant's device type if the variant specifies one. If no such device is available,
+   * CreateSession returns ORT_NOT_IMPLEMENTED.
+   * The built-in CPU EP has a captured OrtEpDevice only when added with
+   * OrtApi::SessionOptionsAppendExecutionProvider_V2 or selected by a policy.
+   *
+   * If the caller supplies EP factories, ORT registers the EPs they create in factory order. Factories that return no EP
+   * are skipped.
+   * EPs registered earlier are considered first when assigning model nodes. If the caller passes the same session
+   * options used for variant selection, an EP without a matching variant can be assigned nodes from the selected
+   * variant's model. To let ORT configure the selected EP, pass NULL or session options without EP factories.
+   * If the selected EP is not the built-in CPU EP, at least one factory in the list must create it.
+   *
+   * The CPU registration APIs behave differently here:
+   * - Adding the built-in ORT CPU EP as "CPU" through OrtApi::SessionOptionsAppendExecutionProvider does not add
+   *   a provider factory to the options.
+   * - OrtSessionOptionsAppendExecutionProvider_CPU adds a CPU EP factory.
+   *
+   * ORT automatically adds the built-in CPU EP if it has not already been registered.
+   * If the selected EP is not the built-in CPU EP and cannot be created or registered, session creation fails.
    *
    * \param[in] env The ORT environment.
    * \param[in] context The selected component context.
